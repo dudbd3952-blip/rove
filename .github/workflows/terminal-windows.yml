@@ -1,0 +1,109 @@
+name: Rove Terminal (portable Windows)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "terminal/**"
+      - "rust-client/**"
+      - "client-core/**"
+      - "rust-runtime-sys/**"
+      - "Cargo.toml"
+      - ".github/workflows/terminal-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terminal-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CMAKE: cmake
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    name: Build portable Windows x64 package
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust MSVC toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default 1.92.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --version
+          rustc --version
+
+      - name: Build embedded session worker
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc --features embedded-worker --manifest-path terminal/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded worker build failed' }
+          $package = Join-Path $env:GITHUB_WORKSPACE 'dist/rove-terminal-windows-x64'
+          New-Item -ItemType Directory -Force $package | Out-Null
+          Copy-Item 'target/x86_64-pc-windows-msvc/release/rove-terminal.exe' (Join-Path $package 'rove-session-worker.exe') -Force
+
+      - name: Build standalone terminal frontend
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path terminal/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Terminal frontend build failed' }
+          $package = Join-Path $env:GITHUB_WORKSPACE 'dist/rove-terminal-windows-x64'
+          Copy-Item 'target/x86_64-pc-windows-msvc/release/rove-terminal.exe' (Join-Path $package 'rove-terminal.exe') -Force
+          Copy-Item 'LICENSE' $package -Force
+          Copy-Item 'THIRD_PARTY.md' $package -Force
+          @'
+          Rove Terminal — portable Windows x64 build
+          =========================================
+
+          No installer is required. Keep these two executable files together:
+            rove-terminal.exe
+            rove-session-worker.exe
+
+          Open PowerShell in this folder and start a session, for example:
+
+            .\rove-terminal.exe --credential-file "$env:LOCALAPPDATA\rove\secrets\roblox-cookie.txt" --place-id 72858262610964 --lightweight --no-physics
+
+          Add your own place ID and options as needed. Do not put your Roblox
+          cookie directly in a command, script, or log. Store it in a private
+          file accessible only to your Windows account.
+
+          The worker is launched automatically by the terminal. Do not rename
+          either executable or separate them into different folders.
+
+          This is the terminal client, not the graphical Roblox client. It
+          connects to a game server and runs Luau scripts without rendering
+          the 3D scene.
+          '@ | Set-Content (Join-Path $package 'README.txt') -Encoding UTF8
+
+      - name: Smoke test both executables
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:GITHUB_WORKSPACE 'dist/rove-terminal-windows-x64'
+          & (Join-Path $package 'rove-terminal.exe') --help
+          if ($LASTEXITCODE -ne 0) { throw 'Terminal executable smoke test failed' }
+          & (Join-Path $package 'rove-session-worker.exe') --help
+          if ($LASTEXITCODE -ne 0) { throw 'Worker executable smoke test failed' }
+
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'dist/rove-terminal-windows-x64/*' -DestinationPath 'dist/rove-terminal-windows-x64.zip' -CompressionLevel Optimal -Force
+          Get-Item 'dist/rove-terminal-windows-x64.zip' | Format-List Name,Length,FullName
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rove-terminal-windows-x64
+          path: dist/rove-terminal-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
