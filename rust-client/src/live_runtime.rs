@@ -1393,7 +1393,8 @@ impl LiveRuntime {
         })
     }
     pub(crate) fn rpc_activity(&self) -> Arc<tokio::sync::Notify> {
-        self.remote_server.lock()
+        self.remote_server
+            .lock()
             .map(|state| state.activity.clone())
             .unwrap_or_else(|_| Arc::new(tokio::sync::Notify::new()))
     }
@@ -1792,7 +1793,11 @@ fn forward_remote_io(
     };
     remotes += forward_remote_server_calls(vm, remote_server)?;
     let forwarded = Forwarded { remotes, moves, other_intents };
-    if has_actions || forwarded.remotes > 0 || !forwarded.moves.is_empty() || forwarded.other_intents > 0 {
+    if has_actions
+        || forwarded.remotes > 0
+        || !forwarded.moves.is_empty()
+        || forwarded.other_intents > 0
+    {
         if let Ok(state) = remote_server.lock() {
             state.activity.notify_one();
         }
