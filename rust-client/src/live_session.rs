@@ -3590,6 +3590,7 @@ fn worker(
     property_acks: PropertyAcknowledgments,
     physics_enabled: bool,
     physics_output: Arc<Mutex<PhysicsOutput>>,
+    rpc_activity: Option<Arc<tokio::sync::Notify>>,
 ) -> Value {
     // Avoid a cycle where the network waits for the input queue while this
     // worker waits for that same network to drain replies. Permits bound the
@@ -3748,11 +3749,26 @@ fn worker(
                     wait = wait.min(next_physics.saturating_duration_since(Instant::now()));
                 }
                 match receive_handle.as_ref().filter(|_| !wait.is_zero()) {
-                    Some(handle) => match handle.block_on(tokio::time::timeout(wait, incoming.recv())) {
-                        Ok(Some(message)) => held = Some(message),
-                        Ok(None) => break,
-                        Err(_) => {}
-                    },
+                    Some(handle) => {
+                        let wake = if let Some(activity) = rpc_activity.as_ref() {
+                            let activity = activity.clone();
+                            handle.block_on(async {
+                                tokio::select! {
+                                    message = incoming.recv() => Some(message),
+                                    _ = activity.notified() => None,
+                                    _ = tokio::time::sleep(wait) => None,
+                                }
+                            })
+                        } else {
+                            handle.block_on(tokio::time::timeout(wait, incoming.recv()))
+                                .ok()
+                        };
+                        match wake {
+                            Some(Some(message)) => held = Some(message),
+                            Some(None) => break,
+                            None => {}
+                        }
+                    }
                     None if wait.is_zero() => {}
                     None => std::thread::sleep(Duration::from_millis(1)),
                 }
@@ -4401,6 +4417,7 @@ pub fn run_with_options(
             Ok::<_, String>(engine)
         })
         .transpose()?;
+        let rpc_activity = engine.as_ref().map(LiveRuntime::rpc_activity);
         let runtime_rtt = engine.as_ref().map(LiveRuntime::session_rtt);
         let negotiated=caps.negotiated();
         let server_capabilities=caps.server_advertised();
@@ -4424,7 +4441,8 @@ pub fn run_with_options(
         let worker_property_acks=property_acks.clone();
         let physics_output=Arc::new(Mutex::new(PhysicsOutput::default()));
         let worker_physics_output=physics_output.clone();
-        let owner=tokio::task::spawn_blocking(move || worker(auth,user_id,world_rx,effect_tx,worker_stop,engine,worker_property_acks,physics_enabled,worker_physics_output));
+        let worker_rpc_activity=rpc_activity.clone();
+        let owner=tokio::task::spawn_blocking(move || worker(auth,user_id,world_rx,effect_tx,worker_stop,engine,worker_property_acks,physics_enabled,worker_physics_output,worker_rpc_activity));
         let mut clock=SessionWireClock::new();
         let mut sync=TimeSyncProbe::default();
         let mut time_sync_channel_frames=BTreeMap::<u32,u64>::new();
