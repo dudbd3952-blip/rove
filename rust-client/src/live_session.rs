@@ -3741,12 +3741,9 @@ fn worker(
                     let _ = outgoing.send(Effect::Failed(error));
                     break;
                 }
-                // Sleep until a message arrives, the next physics tick is due, or
-                // (for script RPCs queued meanwhile) a few milliseconds pass,
-                // instead of waking every millisecond to look.
-                // The VM explicitly wakes this owner when it queues outbound
-                // work. Keep a one-second watchdog for missed notifications;
-                // network packets and physics deadlines still wake immediately.
+                // Sleep until a network message, VM activity, or physics tick.
+                // A one-second watchdog covers missed VM notifications without
+                // imposing a 4 ms poll on every otherwise-idle live session.
                 let mut wait = if rpc_activity.is_some() {
                     Duration::from_secs(1)
                 } else {
