@@ -3744,7 +3744,14 @@ fn worker(
                 // Sleep until a message arrives, the next physics tick is due, or
                 // (for script RPCs queued meanwhile) a few milliseconds pass,
                 // instead of waking every millisecond to look.
-                let mut wait = IDLE_RECEIVE_WAIT;
+                // The VM explicitly wakes this owner when it queues outbound
+                // work. Keep a one-second watchdog for missed notifications;
+                // network packets and physics deadlines still wake immediately.
+                let mut wait = if rpc_activity.is_some() {
+                    Duration::from_secs(1)
+                } else {
+                    IDLE_RECEIVE_WAIT
+                };
                 if physics_enabled {
                     wait = wait.min(next_physics.saturating_duration_since(Instant::now()));
                 }
