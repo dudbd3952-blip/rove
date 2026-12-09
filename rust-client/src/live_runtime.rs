@@ -1037,6 +1037,8 @@ struct RemoteServerState {
     calls: Vec<Value>,
     results: Vec<Value>,
     active: HashSet<u64>,
+    /// Wake the live receive owner when the VM produces outbound work.
+    activity: Arc<tokio::sync::Notify>,
 }
 
 const MAX_REMOTE_PHYSICS_POSES: usize = 256;
@@ -1389,6 +1391,11 @@ impl LiveRuntime {
             last_session_stats: None,
             private_server: None,
         })
+    }
+    pub(crate) fn rpc_activity(&self) -> Arc<tokio::sync::Notify> {
+        self.remote_server.lock()
+            .map(|state| state.activity.clone())
+            .unwrap_or_else(|_| Arc::new(tokio::sync::Notify::new()))
     }
     pub(crate) fn session_rtt(&self) -> SessionRtt { self.session_rtt.clone() }
     /// The join's private server id and owner, which a Roblox client shows as
@@ -1777,11 +1784,20 @@ fn forward_remote_io(
     let mut remotes = forward_remote_client_replies(vm, remote_client_replies)?;
     remotes += forward_remote_server_events(vm, remote_server_events)?;
     let (moves, other_intents) = forward_movement_intents(vm, movement_intents)?;
-    if let Some(actions) = vm.take_input_actions() {
+    let has_actions = if let Some(actions) = vm.take_input_actions() {
         *input_actions.lock().map_err(|_| "Input action state poisoned")? = Some(actions);
-    }
+        true
+    } else {
+        false
+    };
     remotes += forward_remote_server_calls(vm, remote_server)?;
-    Ok(Forwarded { remotes, moves, other_intents })
+    let forwarded = Forwarded { remotes, moves, other_intents };
+    if has_actions || forwarded.remotes > 0 || !forwarded.moves.is_empty() || forwarded.other_intents > 0 {
+        if let Ok(state) = remote_server.lock() {
+            state.activity.notify_one();
+        }
+    }
+    Ok(forwarded)
 }
 
 fn deliver_remote_server_results(
